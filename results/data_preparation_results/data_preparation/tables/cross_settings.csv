@@ -1,0 +1,4 @@
+setting,train_on,test_on,n_train,n_val,n_test
+heldout_paws,qqp+mrpc,paws,285501,61221,9699
+heldout_mrpc,qqp+paws,mrpc,326707,70050,866
+heldout_qqp,mrpc+paws,qqp,49282,10559,60324

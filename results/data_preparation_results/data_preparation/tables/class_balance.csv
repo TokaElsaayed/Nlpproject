@@ -1,0 +1,10 @@
+source,split,n,paraphrases,paraphrase_rate
+mrpc,test,866,584,0.6744
+mrpc,train,4038,2714,0.6721
+mrpc,val,865,582,0.6728
+paws,test,9699,4238,0.437
+paws,train,45244,19927,0.4404
+paws,val,9694,4240,0.4374
+qqp,test,60324,23046,0.382
+qqp,train,281463,101429,0.3604
+qqp,val,60356,23031,0.3816

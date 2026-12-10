@@ -1,11 +1,14 @@
-"""Siamese recurrent paraphrase classifier shared by the RNN, LSTM and GRU notebooks.
+"""Recurrent paraphrase classifier shared by the RNN, LSTM and GRU notebooks.
 
 Architecture (identical for all three; only the recurrent cell changes):
-    frozen GloVe-300d embeddings
-    -> 1-layer bidirectional {RNN | LSTM | GRU}, hidden=128 per direction (shared weights)
-    -> masked max + mean pooling           => sentence vector u, v  (512-d)
+    GloVe-300d embeddings (frozen or fine-tuned)
+    -> bidirectional {RNN | LSTM | GRU} encoder (shared weights for both sentences)
+    -> [cross_attention=True, ESIM-style] soft alignment of every word with the other
+       sentence, local inference features [a, a~, a-a~, a*a~] -> projection ->
+       second bidirectional {RNN | LSTM | GRU} (composition layer)
+    -> masked max + mean pooling           => vectors u, v
     -> symmetric pair features [u+v, |u-v|, u*v]   (order-invariant: f(A,B) = f(B,A))
-    -> MLP (1536 -> 256 -> 1), sigmoid
+    -> MLP -> 1 logit, sigmoid
 """
 from __future__ import annotations
 
@@ -37,6 +40,9 @@ class RNNConfig:
     patience: int = 3
     grad_clip: float = 5.0
     freeze_embeddings: bool = True
+    # False = plain siamese encoder (models saved before this option load unchanged);
+    # the notebooks set True: ESIM-style cross-attention between the two sentences.
+    cross_attention: bool = False
 
 
 class SiameseRNN(nn.Module):
@@ -49,22 +55,56 @@ class SiameseRNN(nn.Module):
         self.rnn = rnn_cls(emb.shape[1], cfg.hidden, num_layers=cfg.layers, batch_first=True,
                            bidirectional=True, dropout=cfg.dropout if cfg.layers > 1 else 0.0)
         self.drop = nn.Dropout(cfg.dropout)
+        if cfg.cross_attention:
+            # ESIM-style: [a, a~, a-a~, a*a~] (4 x 2H) -> H -> composition BiRNN (same cell type)
+            self.proj = nn.Sequential(nn.Linear(8 * cfg.hidden, cfg.hidden), nn.ReLU())
+            self.comp = rnn_cls(cfg.hidden, cfg.hidden, num_layers=1, batch_first=True, bidirectional=True)
         d = 2 * cfg.hidden * 2                     # bi-directional x (max, mean)
         self.head = nn.Sequential(nn.Linear(3 * d, 256), nn.ReLU(), nn.Dropout(cfg.dropout),
                                   nn.Linear(256, 1))
 
-    def encode(self, x, lengths):
-        e = self.drop(self.emb(x))
+    @staticmethod
+    def _run(rnn, e, lengths):
         packed = pack_padded_sequence(e, lengths.cpu(), batch_first=True, enforce_sorted=False)
-        out, _ = self.rnn(packed)
-        out, _ = pad_packed_sequence(out, batch_first=True, total_length=x.size(1))
-        mask = (torch.arange(x.size(1), device=x.device)[None, :] < lengths[:, None]).unsqueeze(-1)
+        out, _ = rnn(packed)
+        out, _ = pad_packed_sequence(out, batch_first=True, total_length=e.size(1))
+        return out
+
+    @staticmethod
+    def _mask(x, lengths):
+        return (torch.arange(x.size(1), device=x.device)[None, :] < lengths[:, None]).unsqueeze(-1)
+
+    @staticmethod
+    def _pool(out, mask, lengths):
         mx = out.masked_fill(~mask, -1e4).max(1).values
         mean = (out * mask).sum(1) / lengths[:, None].clamp(min=1)
         return torch.cat([mx, mean], dim=-1)
 
+    def encode(self, x, lengths):
+        """Sentence vector without looking at the other sentence (siamese mode)."""
+        out = self._run(self.rnn, self.drop(self.emb(x)), lengths)
+        return self._pool(out, self._mask(x, lengths), lengths)
+
+    def _cross(self, x1, l1, x2, l2):
+        """ESIM: soft-align every word with the other sentence, compose, pool."""
+        m1, m2 = self._mask(x1, l1), self._mask(x2, l2)              # (B, L, 1)
+        a = self._run(self.rnn, self.drop(self.emb(x1)), l1)         # (B, La, 2H)
+        b = self._run(self.rnn, self.drop(self.emb(x2)), l2)         # (B, Lb, 2H)
+        e = torch.bmm(a, b.transpose(1, 2))                          # (B, La, Lb)
+        a_t = torch.bmm(torch.softmax(e.masked_fill(~m2.transpose(1, 2), -1e4), -1), b)
+        b_t = torch.bmm(torch.softmax(e.transpose(1, 2).masked_fill(~m1.transpose(1, 2), -1e4), -1), a)
+        fa = self.proj(torch.cat([a, a_t, a - a_t, a * a_t], -1))
+        fb = self.proj(torch.cat([b, b_t, b - b_t, b * b_t], -1))
+        u = self._pool(self._run(self.comp, self.drop(fa), l1), m1, l1)
+        v = self._pool(self._run(self.comp, self.drop(fb), l2), m2, l2)
+        return u, v
+
     def forward(self, x1, l1, x2, l2):
-        u, v = self.encode(x1, l1), self.encode(x2, l2)
+        if self.cfg.cross_attention:
+            u, v = self._cross(x1, l1, x2, l2)
+        else:
+            u, v = self.encode(x1, l1), self.encode(x2, l2)
+        # same weights for both sides + symmetric features  =>  f(A, B) == f(B, A)
         feats = torch.cat([u + v, (u - v).abs(), u * v], dim=-1)
         return self.head(self.drop(feats)).squeeze(-1)
 

@@ -1,0 +1,10 @@
+source,overlap_bin,n,paraphrase_rate
+mrpc,high (>=0.6),1848,0.8929
+mrpc,low (<0.3),536,0.2799
+mrpc,mid (0.3-0.6),3385,0.6145
+paws,high (>=0.6),64614,0.4395
+paws,low (<0.3),2,0.0
+paws,mid (0.3-0.6),21,0.381
+qqp,high (>=0.6),72273,0.5117
+qqp,low (<0.3),189387,0.1854
+qqp,mid (0.3-0.6),140483,0.5368

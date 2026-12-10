@@ -227,17 +227,25 @@ def nb_recurrent(idx: int, cell: str):
     pretty = cell.upper()
     c = setup_cells(
         f"0{idx} - {pretty}: Siamese {pretty} paraphrase detector",
-        f"Siamese bidirectional {pretty} over frozen GloVe-300d embeddings, masked max+mean pooling, "
-        "symmetric pair features `[u+v, |u-v|, u*v]` and an MLP. RNN, LSTM and GRU share the exact same "
-        "architecture and hyper-parameters; only the recurrent cell differs.\n\n" + DATA_TIP, GPU)
+        f"Bidirectional {pretty} encoder over fine-tuned GloVe-300d embeddings, **ESIM-style cross-attention** "
+        "(every word is softly aligned with the words of the other sentence and compared with "
+        f"`[a, a~, a-a~, a*a~]`), a second bidirectional {pretty} composition layer, masked max+mean pooling, "
+        "symmetric pair features `[u+v, |u-v|, u*v]` and an MLP. Swapping the two sentences gives the same "
+        "prediction. RNN, LSTM and GRU share the exact same architecture and hyper-parameters; only the "
+        "recurrent cell differs.\n\n"
+        "Training: up to 30 epochs, early stopping when validation accuracy has not improved for 5 epochs "
+        "(learning rate halved after each non-improving epoch); the best validation epoch is kept.\n\n"
+        + DATA_TIP, GPU)
     c += [
         md("## Configuration"),
         code(f"from paraphrase.recurrent import RNNConfig\nfrom paraphrase.experiment import Experiment, RecurrentAdapter, SMOKE\n"
-             f"cfg = RNNConfig(cell='{cell}', hidden=128, dropout=0.3, max_len=64, batch_size=128, lr=1e-3,\n"
-             "                max_epochs=2 if SMOKE else 12, patience=3)\ncfg"),
+             f"cfg = RNNConfig(cell='{cell}', hidden=256, dropout=0.3, max_len=64, batch_size=128, lr=1e-3,\n"
+             "                cross_attention=True,      # ESIM-style word-by-word alignment between the sentences\n"
+             "                freeze_embeddings=False,   # fine-tune GloVe for the task\n"
+             "                max_epochs=2 if SMOKE else 30, patience=5)   # early stopping on val accuracy\ncfg"),
         code("adapter = RecurrentAdapter(cfg)          # loads GloVe (downloaded once, ~480 MB)\n"
              f"exp = Experiment('{cell}', adapter)"),
-        md("## Train (standard split; early stopping on validation accuracy)"),
+        md("## Train (standard split; up to 30 epochs, early stopping on validation accuracy)"),
         code("exp.train_standard();"),
     ] + COMMON_TAIL
     save(f"0{idx}_{cell}.ipynb", c)
