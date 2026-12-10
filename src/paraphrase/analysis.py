@@ -215,3 +215,50 @@ def findings(res: dict) -> str:
     L.append("\n### The four required example pairs")
     L.append("- Correct out of 4: " + ", ".join(f"{m}: {n}" for m, n in ex.items()) + ".")
     return "\n".join(L)
+
+
+# ----------------------------------------------------------------------------- export
+def out_dir(kind: str):
+    """results/comparison/<kind>/ (kind = figures | tables)."""
+    from .common import RESULTS_DIR
+
+    d = RESULTS_DIR / "comparison" / kind
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def save_fig(fig, name: str):
+    path = out_dir("figures") / f"{name}.png"
+    fig.savefig(path, dpi=150, bbox_inches="tight")
+    return path
+
+
+def export_comparison(res: dict):
+    """Write every comparison table (CSV) + findings.md and zip results/comparison/ into
+    /kaggle/working/comparison_results.zip (unzip inside the local results/ folder)."""
+    import zipfile
+
+    from .common import PROJECT_ROOT, RESULTS_DIR
+
+    tables = {"overall": overall_table(res), "accuracy_by_source": standard_table(res),
+              "f1_by_source": standard_table(res, "f1"), "consistency": consistency_table(res),
+              "significance": significance_table(res), "cross_dataset": cross_table(res),
+              "cross_dataset_summary": cross_summary(res), "examples": examples_table(res)}
+    for key in ("pair_type", "overlap_bin", "source_x_overlap"):
+        try:
+            tables[f"accuracy_by_{key}"] = breakdown_table(res, key)
+        except KeyError:
+            pass
+    td = out_dir("tables")
+    for name, t in tables.items():
+        if t is not None and not t.empty:
+            t.to_csv(td / f"{name}.csv", index=name not in ("cross_dataset",))
+    root = RESULTS_DIR / "comparison"
+    (root / "findings.md").write_text(findings(res), encoding="utf-8")
+    zip_path = PROJECT_ROOT / "comparison_results.zip"
+    files = [p for p in sorted(root.rglob("*")) if p.is_file()]
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in files:
+            z.write(p, arcname=str(p.relative_to(RESULTS_DIR)).replace("\\", "/"))
+    print(f"zip {zip_path}  ({len(files)} files)")
+    return zip_path

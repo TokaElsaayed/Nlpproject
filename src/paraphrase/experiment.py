@@ -260,11 +260,62 @@ class Experiment:
                          "in_domain_auc": ind["roc_auc"], "cross_auc": ood["roc_auc"]})
         return pd.DataFrame(rows).set_index("setting").round(4)
 
+    # -- 5. export
+    def out_dir(self, kind: str):
+        """results/<model>/<kind>/ (kind = figures | tables)."""
+        from .common import RESULTS_DIR
+
+        d = RESULTS_DIR / self.name / kind
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def save_fig(self, fig, name: str):
+        path = self.out_dir("figures") / f"{name}.png"
+        fig.savefig(path, dpi=150, bbox_inches="tight")
+        return path
+
+    def save_table(self, df: pd.DataFrame, name: str):
+        path = self.out_dir("tables") / f"{name}.csv"
+        df.to_csv(path)
+        return path
+
+    def save_all_tables(self):
+        if self.results["standard"]:
+            self.save_table(self.standard_table(), "standard_metrics")
+            for key in self.results["breakdown"]:
+                self.save_table(self.breakdown_table(key), f"breakdown_{key}")
+        if self.results.get("examples"):
+            self.save_table(pd.DataFrame(self.results["examples"]), "examples")
+        if self.results["cross"]:
+            self.save_table(self.cross_table(), "cross_dataset")
+        for tag, h in self.adapter.history.items():
+            if h:
+                self.save_table(pd.DataFrame(h), f"history_{tag}")
+
     def finish(self):
+        """Save results JSON + tables and zip everything into /kaggle/working/<model>_results.zip.
+        Zip layout (unzip inside the local results/ folder):
+            <model>_results.json, predictions/<model>_*.csv, <model>/figures/*.png, <model>/tables/*.csv"""
+
+        from .common import PROJECT_ROOT, RESULTS_DIR
+
         self.results["history"] = self.adapter.history
         path = save_results(self.name, self.results)
-        print(f"saved {path}")
-        return path
+        self.save_all_tables()
+        files = [path.name] + [f"predictions/{p.name}" for p in sorted((RESULTS_DIR / "predictions").glob(f"{self.name}_*.csv"))]
+        files += [str(p.relative_to(RESULTS_DIR)).replace("\\", "/") for p in sorted((RESULTS_DIR / self.name).rglob("*")) if p.is_file()]
+        zip_path = _zip(PROJECT_ROOT / f"{self.name}_results.zip", RESULTS_DIR, files)
+        print(f"saved {path}\nzip   {zip_path}  ({len(files)} files)")
+        return zip_path
+
+
+def _zip(zip_path, root, rel_files):
+    import zipfile
+
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in rel_files:
+            z.write(root / f, arcname=f)
+    return zip_path
 
 
 # ----------------------------------------------------------------------------- plots

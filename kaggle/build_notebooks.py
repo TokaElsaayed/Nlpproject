@@ -39,6 +39,12 @@ def setup_cells(title: str, intro: str, kaggle: str, pip: str = "") -> list:
         "        url = url.replace('https://', 'https://' + UserSecretsClient().get_secret('GITHUB_TOKEN') + '@')",
         "    except Exception:",
         "        pass   # public repo: no token needed",
+        "    import socket",
+        "    try:",
+        "        socket.create_connection(('github.com', 443), timeout=10).close()",
+        "    except OSError:",
+        "        raise RuntimeError('No internet in this Kaggle session. Open the right-hand panel -> Session options -> '",
+        "                           'turn Internet ON (needs a phone-verified account), then run this cell again.') from None",
         "    if os.path.isdir(os.path.join(REPO_DIR, '.git')):",
         "        subprocess.run(['git', '-C', REPO_DIR, 'pull', '--ff-only'], check=True)",
         "    else:",
@@ -149,6 +155,28 @@ def nb_data():
              "                 **{f'n_{k}': len(v) for k, v in cs.items()}})\n"
              "display(pd.DataFrame(rows))"),
     ]
+    c += [
+        md("## 6. Export: splits + figures + tables -> zip files to download\n"
+           "Works on its own in a fresh session too (run the setup cell first): it reloads the dataset "
+           "(or rebuilds the identical one).\n\n"
+           "* `data_preparation_results.zip` (small) -> unzip inside your local `results/` folder -> "
+           "`results/data_preparation/{figures, tables, report.json}`\n"
+           "* `data_splits.zip` (~50 MB) -> `data_splits/{train, val, test}.parquet` "
+           "(set `split_format='csv'` for CSV, ~3x larger)\n\n"
+           "Download: right-hand panel -> **Output** (`/kaggle/working`), or the links printed below."),
+        code("\n".join([
+            "from IPython.display import FileLink, display",
+            "from paraphrase.prepare import export_data_report",
+            "df = common.load_unified()",
+            "out = export_data_report(df, split_format='parquet')",
+            "print('figures:', out['figures'])",
+            "print('tables :', out['tables'])",
+            "for k in ('report_zip', 'splits_zip'):",
+            "    print(k, '->', out[k], f'({os.path.getsize(out[k]) / 1e6:.1f} MB)')",
+            "    if ON_KAGGLE:",
+            "        display(FileLink(os.path.relpath(out[k], '/kaggle/working')))",
+        ])),
+    ]
     save("01_data_preparation.ipynb", c)
 
 
@@ -163,7 +191,7 @@ COMMON_TAIL = [
          "for a, s in zip(ax[1:], ['qqp', 'mrpc', 'paws']):\n"
          "    m = (te.source == s).values\n"
          "    plot_confusion(te[m], exp.test_prob[m], title=f'test - {s}', ax=a)\n"
-         "plt.tight_layout(); plt.show()"),
+         "plt.tight_layout(); exp.save_fig(fig, 'training_curve_and_confusion'); plt.show()"),
     md("### Per sentence type and per lexical-overlap bin (test set)"),
     code("display(exp.breakdown_table('pair_type'))\ndisplay(exp.breakdown_table('overlap_bin'))\n"
          "display(exp.breakdown_table('source_x_overlap'))"),
@@ -181,11 +209,17 @@ COMMON_TAIL = [
        "and tested on the unseen third one. `in_domain_acc` = the standard model on the very same test pairs."),
     code("cross = exp.run_cross()\ndisplay(cross)"),
     code("ct = cross.reset_index()\nax = ct.plot.bar(x='tested_on', y=['in_domain_acc', 'cross_acc'], figsize=(7, 4),\n"
-         "                 title=f'{exp.name.upper()}: in-domain vs cross-dataset accuracy')\nax.set_ylim(0, 1); plt.show()"),
-    code("exp.finish()\n"
-         "import shutil\n"
-         "shutil.make_archive(str(common.RESULTS_DIR.parent / f'{exp.name}_results'), 'zip', common.RESULTS_DIR)\n"
-         "print('download results via the Output tab, or attach this notebook to 07_model_comparison')"),
+         "                 title=f'{exp.name.upper()}: in-domain vs cross-dataset accuracy')\nax.set_ylim(0, 1); exp.save_fig(ax.figure, 'cross_dataset_accuracy'); plt.show()"),
+    md("## Export: everything in one zip\n"
+       "`<model>_results.zip` -> unzip inside your local `results/` folder:\n"
+       "`<model>_results.json`, `predictions/<model>_*.csv`, `<model>/figures/*.png`, `<model>/tables/*.csv`.\n"
+       "Download it with the link below or from the right-hand panel -> **Output**. "
+       "Also attach this notebook's output to `07_model_comparison`."),
+    code("from IPython.display import FileLink\n"
+         "zip_path = exp.finish()\n"
+         "print(f'{os.path.getsize(zip_path) / 1e6:.1f} MB')\n"
+         "if ON_KAGGLE:\n"
+         "    display(FileLink(os.path.relpath(zip_path, '/kaggle/working')))"),
 ]
 
 
@@ -230,7 +264,9 @@ def nb_hmm():
         code("import pandas as pd\nfrom paraphrase.hmm_model import FEATURE_NAMES\n"
              "for name, h in [('paraphrase HMM', exp.model.hmm_pos), ('non-paraphrase HMM', exp.model.hmm_neg)]:\n"
              "    print(name)\n"
-             "    display(pd.DataFrame(h.means_, columns=FEATURE_NAMES).assign(start_prob=h.startprob_).round(3))"),
+             "    t = pd.DataFrame(h.means_, columns=FEATURE_NAMES).assign(start_prob=h.startprob_).round(3)\n"
+             "    exp.save_table(t, 'emission_means_' + ('paraphrase' if h is exp.model.hmm_pos else 'non_paraphrase'))\n"
+             "    display(t)"),
     ] + COMMON_TAIL
     save("05_hmm.ipynb", c)
 
@@ -284,13 +320,14 @@ def nb_compare():
              "    print('baseline skipped:', e)\n"
              "print('accuracy by source'); display(acc.round(4))\nprint('F1 by source'); display(f1.round(4))\n"
              "ax = A.standard_table(res).plot.bar(figsize=(10, 4), title='test accuracy by source', rot=0)\n"
-             "ax.set_ylim(0.4, 1); ax.legend(loc='lower right'); plt.show()"),
+             "ax.set_ylim(0.4, 1); ax.legend(loc='lower right'); A.save_fig(ax.figure, 'accuracy_by_source'); plt.show()"),
         md("## 2. Consistency across questions, news sentences and challenging (PAWS / high-overlap) pairs"),
         code("display(A.consistency_table(res).round(4))\n"
              "print('accuracy by sentence type'); display(A.breakdown_table(res, 'pair_type').round(4))\n"
              "ob = A.breakdown_table(res, 'overlap_bin')\nprint('accuracy by lexical-overlap bin'); display(ob.round(4))\n"
              "print('accuracy by source x overlap'); display(A.breakdown_table(res, 'source_x_overlap').round(4))\n"
-             "ob.plot.bar(figsize=(9, 4), rot=0, title='accuracy by word-overlap bin'); plt.ylim(0.3, 1); plt.show()"),
+             "ax = ob.plot.bar(figsize=(9, 4), rot=0, title='accuracy by word-overlap bin'); ax.set_ylim(0.3, 1)\n"
+             "A.save_fig(ax.figure, 'accuracy_by_overlap'); plt.show()"),
         md("## 3. Cross-dataset generalisation (held-out source never seen during training / validation)\n"
            "Kept separate from the standard results above. `in_domain_acc` is the standard model on exactly the same "
            "test pairs, so `acc_drop` isolates the effect of never having seen that domain."),
@@ -300,7 +337,7 @@ def nb_compare():
              "piv.plot.bar(ax=ax[0], rot=0, title='cross-dataset accuracy (held-out source)'); ax[0].set_ylim(0.3, 1)\n"
              "ct.pivot(index='held_out', columns='model', values='acc_drop').plot.bar(ax=ax[1], rot=0,\n"
              "    title='accuracy drop: in-domain -> cross-dataset')\n"
-             "plt.tight_layout(); plt.show()"),
+             "plt.tight_layout(); A.save_fig(fig, 'cross_dataset'); plt.show()"),
         md("## 4. The four required example pairs (standard models)"),
         code("display(A.examples_table(res))"),
         md("## 5. Findings (generated from the results above)"),
@@ -319,7 +356,14 @@ def nb_compare():
              "    ('Flights from New York to Florida', 'Flights from Florida to New York'),\n"
              "    ('She is not happy with the results.', 'She is unhappy with the results.')]\n"
              "display(pd.DataFrame({f'{a} | {b}': compare(a, b) for a, b in pairs}).T)"),
-        md("## 7. Discussion\n_Write your interpretation here, citing the tables above (e.g. why BERT's cross-encoder "
+        md("## 7. Export: everything in one zip\n"
+           "`comparison_results.zip` -> unzip inside your local `results/` folder: "
+           "`comparison/{figures/*.png, tables/*.csv, findings.md}`."),
+        code("from IPython.display import FileLink\n"
+             "zip_path = A.export_comparison(res)\n"
+             "if ON_KAGGLE:\n"
+             "    display(FileLink(os.path.relpath(zip_path, '/kaggle/working')))"),
+        md("## 8. Discussion\n_Write your interpretation here, citing the tables above (e.g. why BERT's cross-encoder "
            "handles PAWS word-order swaps, why bag-of-embedding models confuse high-overlap non-paraphrases, which "
            "held-out domain is hardest and why)._"),
     ]

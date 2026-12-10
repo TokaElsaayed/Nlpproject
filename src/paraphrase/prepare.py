@@ -239,8 +239,12 @@ def build_unified(save: bool = True, verbose: bool = True) -> tuple[pd.DataFrame
     rep["final"] = df.groupby("source").size().to_dict()
     rep["fingerprint"] = split_fingerprint(df)
     if save:
+        import json
+
         PROC_DIR.mkdir(parents=True, exist_ok=True)
         df.to_parquet(UNIFIED_PATH, index=False)
+        with open(PROC_DIR / "unified_report.json", "w", encoding="utf-8") as f:
+            json.dump(rep, f, indent=2, default=str)
     if verbose:
         for k, v in rep.items():
             print(f"  {k}: {v}")
@@ -258,3 +262,112 @@ def leakage_check(df: pd.DataFrame) -> pd.DataFrame:
         rows.append({"splits": f"{a} & {b}", "shared_pairs": len(pid[a] & pid[b]),
                      "shared_sentences": len(sent[a] & sent[b]), "shared_groups": len(grp[a] & grp[b])})
     return pd.DataFrame(rows)
+
+
+# ----------------------------------------------------------------------------- export
+def export_data_report(df: pd.DataFrame, out_root=None, split_format: str = "parquet") -> dict:
+    """Write the data-preparation figures, tables and the three splits, and zip them.
+
+    Returns {"report_zip": ..., "splits_zip": ...}:
+      * data_preparation_results.zip -> data_preparation/{figures/*.png, tables/*.csv, report.json}
+        (small; unzip inside the local results/ folder)
+      * data_splits.zip -> data_splits/{train,val,test}.<parquet|csv>  (~50 MB as parquet)
+    """
+    import json
+    import shutil
+    from pathlib import Path
+
+    import matplotlib
+    import matplotlib.pyplot as plt
+
+    from .common import CROSS_SETTINGS, PROJECT_ROOT, RESULTS_DIR, SOURCE_TYPE, cross_splits
+
+    out_root = Path(out_root or PROJECT_ROOT)
+    rep_dir = RESULTS_DIR / "data_preparation"
+    fig_dir, tab_dir = rep_dir / "figures", rep_dir / "tables"
+    split_dir = out_root / "data_splits"
+    for d in (fig_dir, tab_dir, split_dir):
+        d.mkdir(parents=True, exist_ok=True)
+
+    # ---- tables
+    tables = {
+        "split_sizes": pd.crosstab(df.source, df.split, margins=True),
+        "class_balance": df.groupby(["source", "split"]).label.agg(n="size", paraphrases="sum",
+                                                                    paraphrase_rate="mean").round(4),
+        "pair_types": pd.crosstab(df.source, df.pair_type, margins=True),
+        "overlap_bins": df.groupby(["source", "overlap_bin"]).label.agg(n="size", paraphrase_rate="mean").round(4),
+        "leakage_check": leakage_check(df).set_index("splits"),
+        "cross_settings": pd.DataFrame([
+            {"setting": k, "train_on": "+".join(v["train_sources"]), "test_on": v["test_source"],
+             **{f"n_{s}": len(x) for s, x in cross_splits(k, df).items()}}
+            for k, v in CROSS_SETTINGS.items()]).set_index("setting"),
+    }
+    lens = df.assign(words1=df.sentence1.str.split().str.len(), words2=df.sentence2.str.split().str.len())
+    tables["length_stats"] = lens.groupby("source")[["words1", "words2", "jaccard"]].describe().T.round(2)
+    for name, t in tables.items():
+        t.to_csv(tab_dir / f"{name}.csv")
+
+    # ---- figures
+    figs = {}
+    fig, ax = plt.subplots(figsize=(7, 4))
+    pd.crosstab(df.source, df.label).rename(columns={0: "not paraphrase", 1: "paraphrase"}).plot.bar(
+        ax=ax, logy=True, rot=0, title="Label counts per source (log scale)")
+    figs["label_counts"] = fig
+    fig, ax = plt.subplots(figsize=(7, 4))
+    df.groupby(["source", "split"]).label.mean().unstack()[["train", "val", "test"]].plot.bar(
+        ax=ax, rot=0, title="Paraphrase rate per source and split")
+    ax.set_ylim(0, 1)
+    figs["paraphrase_rate_by_split"] = fig
+    fig, ax = plt.subplots(figsize=(7, 4))
+    pd.crosstab(df.source, df.split)[["train", "val", "test"]].plot.bar(
+        ax=ax, stacked=True, logy=True, rot=0, title="Split sizes per source (log scale)")
+    figs["split_sizes"] = fig
+    fig, ax = plt.subplots(figsize=(7, 4))
+    for s_, g in df.groupby("source"):
+        ax.hist(g.jaccard, bins=40, alpha=0.5, density=True, label=SOURCE_TYPE.get(s_, s_))
+    ax.set_xlabel("word Jaccard overlap between the two sentences")
+    ax.set_title("Lexical overlap per source")
+    ax.legend()
+    figs["lexical_overlap"] = fig
+    fig, ax = plt.subplots(figsize=(7, 4))
+    for s_, g in lens.groupby("source"):
+        ax.hist(np.concatenate([g.words1, g.words2]).clip(0, 60), bins=60, alpha=0.5, density=True,
+                label=SOURCE_TYPE.get(s_, s_))
+    ax.set_xlabel("sentence length (words, clipped at 60)")
+    ax.set_title("Sentence length per source")
+    ax.legend()
+    figs["sentence_length"] = fig
+    fig, ax = plt.subplots(figsize=(7, 4))
+    pd.crosstab(df.source, df.pair_type).plot.bar(ax=ax, stacked=True, logy=True, rot=0,
+                                                   title="Sentence types per source (log scale)")
+    figs["sentence_types"] = fig
+    for name, f in figs.items():
+        f.tight_layout()
+        f.savefig(fig_dir / f"{name}.png", dpi=150)
+        plt.close(f)
+
+    # ---- report
+    report = {"split_fingerprint": split_fingerprint(df), "n_pairs": int(len(df))}
+    rp = PROC_DIR / "unified_report.json"
+    if rp.exists():
+        report["cleaning"] = json.loads(rp.read_text(encoding="utf-8"))
+    with open(rep_dir / "report.json", "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2, default=str)
+
+    # ---- splits
+    cols = ["pair_id", "sentence1", "sentence2", "label", "source", "split", "pair_type", "overlap_bin",
+            "jaccard", "group"]
+    for sp in ("train", "val", "test"):
+        part = df.loc[df.split == sp, cols]
+        if split_format == "csv":
+            part.to_csv(split_dir / f"{sp}.csv", index=False)
+        else:
+            part.to_parquet(split_dir / f"{sp}.parquet", index=False)
+
+    report_zip = shutil.make_archive(str(out_root / "data_preparation_results"), "zip",
+                                     root_dir=RESULTS_DIR, base_dir="data_preparation")
+    splits_zip = shutil.make_archive(str(out_root / "data_splits"), "zip",
+                                     root_dir=out_root, base_dir="data_splits")
+    return {"report_zip": report_zip, "splits_zip": splits_zip,
+            "figures": sorted(p.name for p in fig_dir.glob("*.png")),
+            "tables": sorted(p.name for p in tab_dir.glob("*.csv"))}
