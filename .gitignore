@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.vscode/
+.env
+
+# generated / large artefacts (datasets, embeddings, model weights live outside the repo)
+artifacts/
+*.parquet
+*.safetensors
+*.pt
+*.npy
+*.joblib
+*.zip
+results/predictions/
