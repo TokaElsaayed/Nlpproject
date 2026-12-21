@@ -309,6 +309,18 @@ class Experiment:
         return zip_path
 
 
+    def export_model(self):
+        """Zip the trained standard model into /kaggle/working/<model>_model.zip.
+        Zip layout (unzip inside D:/nlpproject_data/models/ for the local demo): <model>_standard/..."""
+        from .common import MODEL_DIR, PROJECT_ROOT
+
+        d = MODEL_DIR / f"{self.name}_standard"
+        files = [str(p.relative_to(MODEL_DIR)).replace("\\", "/") for p in sorted(d.rglob("*")) if p.is_file()]
+        zip_path = _zip(PROJECT_ROOT / f"{self.name}_model.zip", MODEL_DIR, files)
+        print(f"zip   {zip_path}  ({len(files)} files: {', '.join(f.split('/', 1)[1] for f in files)})")
+        return zip_path
+
+
 def _zip(zip_path, root, rel_files):
     import zipfile
 

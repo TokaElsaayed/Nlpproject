@@ -144,6 +144,9 @@ def find_model_dir(name: str) -> Path:
     d = MODEL_DIR / name
     if d.exists():
         return d
+    nested = sorted(MODEL_DIR.glob(f"*/{name}"))   # e.g. models/lstm_model/lstm_standard (Windows "Extract All")
+    if nested:
+        return nested[0]
     hits = sorted(glob.glob(f"/kaggle/input/**/models/{name}", recursive=True))
     if hits:
         return Path(hits[0])
@@ -154,7 +157,8 @@ def find_results_dirs() -> list[Path]:
     """results/ folders: this run's, plus those of attached Kaggle notebook outputs."""
     import glob
 
-    dirs = [RESULTS_DIR] + [Path(p) for p in sorted(glob.glob("/kaggle/input/**/results", recursive=True))]
+    dirs = [RESULTS_DIR] + sorted(RESULTS_DIR.glob("*_results"))   # local: downloaded zips unzipped as folders
+    dirs += [Path(p) for p in sorted(glob.glob("/kaggle/input/**/results", recursive=True))]
     return [d for d in dirs if d.is_dir()]
 
 

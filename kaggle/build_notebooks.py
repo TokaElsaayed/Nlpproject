@@ -23,13 +23,17 @@ md = nbf.v4.new_markdown_cell
 code = nbf.v4.new_code_cell
 
 
-def setup_cells(title: str, intro: str, kaggle: str, pip: str = "") -> list:
+def setup_cells(title: str, intro: str, kaggle: str, pip: str = "", demo_switch: bool = False) -> list:
     lines = [
         "import os, sys, subprocess, warnings",
         "warnings.filterwarnings('ignore')",
         f"REPO_URL = '{REPO_URL}'   # <- your repository",
         f"BRANCH = '{BRANCH}'",
         "# os.environ['NLP_SMOKE'] = '1'   # <- uncomment for a few-minute pipeline test on a tiny subsample",
+    ] + ([
+        "DEMO_ONLY = False   # <- True: train ONLY the standard model and download it as <model>_model.zip",
+        "                    #    (for the demo GUI; skips the 3 cross-dataset models, ~1/3 of the time)",
+    ] if demo_switch else []) + [
         "ON_KAGGLE = os.path.exists('/kaggle/working')",
         "if ON_KAGGLE:",
         "    REPO_DIR = '/tmp/nlpproject'   # outside /kaggle/working -> not part of the saved output",
@@ -52,7 +56,8 @@ def setup_cells(title: str, intro: str, kaggle: str, pip: str = "") -> list:
         "                         capture_output=True, text=True).stdout)",
     ]
     if pip:
-        lines.append(f"    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '{pip}'], check=True)")
+        pkgs = ", ".join(repr(x) for x in pip.split())
+        lines.append(f"    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', {pkgs}], check=True)")
     lines += [
         "else:   # local run: notebooks/ sits next to src/",
         "    REPO_DIR = os.environ.get('NLP_REPO_DIR', os.path.abspath('..'))",
@@ -213,19 +218,23 @@ COMMON_TAIL = [
          "    print(s1, '|', s2, '->', predict_paraphrase(s1, s2))"),
     md("## Cross-dataset generalisation\nThree NEW models of the same architecture, each trained on two sources "
        "and tested on the unseen third one. `in_domain_acc` = the standard model on the very same test pairs."),
-    code("cross = exp.run_cross()\ndisplay(cross)"),
-    code("ct = cross.reset_index()\nax = ct.plot.bar(x='tested_on', y=['in_domain_acc', 'cross_acc'], figsize=(7, 4),\n"
-         "                 title=f'{exp.name.upper()}: in-domain vs cross-dataset accuracy')\nax.set_ylim(0, 1); exp.save_fig(ax.figure, 'cross_dataset_accuracy'); plt.show()"),
-    md("## Export: everything in one zip\n"
-       "`<model>_results.zip` -> unzip inside your local `results/` folder:\n"
-       "`<model>_results.json`, `predictions/<model>_*.csv`, `<model>/figures/*.png`, `<model>/tables/*.csv`.\n"
-       "Download it with the link below or from the right-hand panel -> **Output**. "
-       "Also attach this notebook's output to `07_model_comparison`."),
+    code("if DEMO_ONLY:\n    print('DEMO_ONLY = True: cross-dataset models skipped')\nelse:\n    cross = exp.run_cross()\n    display(cross)"),
+    code("if not DEMO_ONLY:\n  ct = cross.reset_index()\n  ax = ct.plot.bar(x='tested_on', y=['in_domain_acc', 'cross_acc'], figsize=(7, 4),\n"
+         "                   title=f'{exp.name.upper()}: in-domain vs cross-dataset accuracy')\n  ax.set_ylim(0, 1); exp.save_fig(ax.figure, 'cross_dataset_accuracy'); plt.show()"),
+    md("## Export: download links\n"
+       "- `<model>_results.zip` -> unzip inside your local `results/` folder: `<model>_results.json`, "
+       "`predictions/<model>_*.csv`, `<model>/figures/*.png`, `<model>/tables/*.csv`. "
+       "Also attach this notebook's output to `07_model_comparison`. (Not made when `DEMO_ONLY = True`, so a "
+       "partial run can never overwrite your full results.)\n"
+       "- `<model>_model.zip` -> the trained model; unzip inside `D:\\nlpproject_data\\models\\` for the demo GUI "
+       "(`demo.bat`).\n\n"
+       "Download with the links below or from the right-hand panel -> **Output**."),
     code("from IPython.display import FileLink\n"
-         "zip_path = exp.finish()\n"
-         "print(f'{os.path.getsize(zip_path) / 1e6:.1f} MB')\n"
-         "if ON_KAGGLE:\n"
-         "    display(FileLink(os.path.relpath(zip_path, '/kaggle/working')))"),
+         "zips = [exp.export_model()] if DEMO_ONLY else [exp.finish(), exp.export_model()]\n"
+         "for z in zips:\n"
+         "    print(f'{os.path.basename(z)}: {os.path.getsize(z) / 1e6:.1f} MB')\n"
+         "    if ON_KAGGLE:\n"
+         "        display(FileLink(os.path.relpath(z, '/kaggle/working')))"),
 ]
 
 
@@ -241,7 +250,7 @@ def nb_recurrent(idx: int, cell: str):
         "recurrent cell differs.\n\n"
         "Training: up to 30 epochs, early stopping when validation accuracy has not improved for 5 epochs "
         "(learning rate halved after each non-improving epoch); the best validation epoch is kept.\n\n"
-        + DATA_TIP, GPU)
+        + DATA_TIP, GPU, demo_switch=True)
     c += [
         md("## Configuration"),
         code(f"from paraphrase.recurrent import RNNConfig\nfrom paraphrase.experiment import Experiment, RecurrentAdapter, SMOKE\n"
@@ -266,7 +275,7 @@ def nb_hmm():
         "calibrated with Platt scaling on the validation split.\n\n"
         "For CPU time, each HMM is fitted on a random 50k sequences per class (the full training split is "
         "used for IDF statistics; evaluation always uses the full val/test sets).\n\n" + DATA_TIP,
-        CPU + " Runtime ~1.5 h.", pip="hmmlearn")
+        CPU + " Runtime ~1.5 h.", pip="hmmlearn", demo_switch=True)
     c += [
         md("## Configuration"),
         code("from paraphrase.hmm_model import HMMConfig\nfrom paraphrase.experiment import Experiment, HMMAdapter, SMOKE\n"
@@ -291,7 +300,7 @@ def nb_bert():
         "`bert-base-uncased` fine-tuned as a cross-encoder: `[CLS] s1 [SEP] s2 [SEP]` -> linear -> 2 classes. "
         "Pairs are put in canonical order (also at prediction time), so (A, B) and (B, A) get the same score.\n\n"
         "Budget on a T4: ~2 x 25 min for the standard model (2 epochs), then 1 epoch for each cross-dataset "
-        "model; total ~2-2.5 h.\n\n" + DATA_TIP, GPU)
+        "model; total ~2-2.5 h.\n\n" + DATA_TIP, GPU, demo_switch=True)
     c += [
         md("## Configuration"),
         code("from paraphrase.bert_model import BertConfig\nfrom paraphrase.experiment import Experiment, BertAdapter, SMOKE\n"
@@ -384,6 +393,32 @@ def nb_compare():
     save("07_model_comparison.ipynb", c)
 
 
+# ----------------------------------------------------------------------------- 08 demo
+def nb_demo():
+    c = setup_cells(
+        "08 - Demo GUI: test every model on your own sentences",
+        "A small web app (Gradio): type two texts, all trained models give P(paraphrase) side by side.\n\n"
+        "**Before running:** *Add Input -> Notebooks* and attach the outputs of `02_rnn`, `03_lstm`, `04_gru`, "
+        "`05_hmm`, `06_bert`. The trained weights are in their `artifacts/models/<model>_standard/` folders "
+        "(committed runs only). Models that are not attached are simply left out of the demo.\n\n"
+        "Run this notebook **interactively** (not as a commit): the last cell prints a public "
+        "`https://....gradio.live` link that works while the session is open (about 72 h max).",
+        "Accelerator **GPU T4**, Internet **ON**.",
+        pip="hmmlearn gradio")
+    c += [
+        md("## 1. Which trained models are attached?"),
+        code("from paraphrase.demo import Demo, available_models, EXAMPLES\n"
+             "print('models found:', available_models())"),
+        md("## 2. Load them and check one pair without the GUI"),
+        code("import pandas as pd\n"
+             "demo = Demo()\n"
+             "pd.DataFrame(demo.predict(*EXAMPLES[4])).round(4)"),
+        md("## 3. Start the GUI\nOpen the `gradio.live` link printed below (or use the app inline). "
+           "Stop it with the stop button of this cell."),
+        code("demo.app().launch(share=True, debug=True)"),
+    ]
+    save("08_demo.ipynb", c)
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", default=REPO_URL, help="GitHub URL the notebooks clone")
@@ -397,3 +432,4 @@ if __name__ == "__main__":
     nb_hmm()
     nb_bert()
     nb_compare()
+    nb_demo()
